@@ -1,0 +1,340 @@
+---
+title: "Data Analysis using R Programming: Medical Insurance Costs"
+subtitle: "COMP4028 Analytics Programming & Visualization, Spring 2026"
+author: "Your Name (Student ID)"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+# Global options: show the code (echo = TRUE) and hide package start-up messages
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 7, fig.height = 4.2, fig.align = "center")
+```
+
+# Introduction
+
+As a data analyst, I analyse historical data on the medical insurance charges of
+1,338 policy holders in the United States. The goal is to understand which
+personal factors (age, BMI, smoking, number of children, region) are linked to
+higher insurance charges.
+
+**Dataset:** *Medical Cost Personal Datasets*, Kaggle
+(<https://www.kaggle.com/datasets/mirichoi0218/insurance>). It is not one of the
+datasets that ship with R Studio and it is not the Superstore dataset.
+
+| Column     | Meaning                                              |
+|------------|------------------------------------------------------|
+| `age`      | Age of the primary beneficiary (years)               |
+| `sex`      | Gender (female / male)                               |
+| `bmi`      | Body mass index (kg/m\textsuperscript{2})                              |
+| `children` | Number of children covered by the insurance          |
+| `smoker`   | Whether the person smokes (yes / no)                 |
+| `region`   | US region (northeast, northwest, southeast, southwest) |
+| `charges`  | Individual medical costs billed by the insurer (USD) |
+
+# Load the packages and the data
+
+```{r load}
+# dplyr = data manipulation, tidyr = reshaping, ggplot2 = charts
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+# Read the CSV file (it must be in the same folder as this .Rmd file)
+insurance <- read.csv("insurance.csv", stringsAsFactors = TRUE)
+```
+
+# Structure of the dataset
+
+```{r structure}
+# str() shows the number of rows/columns and the type of every column
+str(insurance)
+```
+
+The dataset has `r nrow(insurance)` rows and `r ncol(insurance)` columns.
+`age`, `bmi`, `children` and `charges` are numeric; `sex`, `smoker` and
+`region` are categorical (factors).
+
+# Variables in the dataset
+
+```{r variables}
+# names() lists every column (variable) name
+names(insurance)
+```
+
+# Top 15 rows
+
+```{r head}
+# head(data, n) returns the first n rows
+head(insurance, 15)
+```
+
+# User-defined function
+
+I wrote a function that turns a BMI number into the standard World Health
+Organization weight category. It is then applied to the `bmi` column.
+
+```{r udf}
+# Input: a numeric BMI value (or a whole column of them)
+# Output: the WHO category as text
+bmi_category <- function(bmi) {
+  ifelse(bmi < 18.5, "Underweight",
+  ifelse(bmi < 25,   "Normal",
+  ifelse(bmi < 30,   "Overweight",
+                     "Obese")))
+}
+
+# Test the function on single values
+bmi_category(22.4)
+bmi_category(31.0)
+
+# Apply it to the whole dataset and count each category
+insurance$bmi_group <- bmi_category(insurance$bmi)
+table(insurance$bmi_group)
+```
+
+# Filtering rows with a logical condition
+
+Using `dplyr::filter()`, I keep only the **smokers who are older than 50**.
+
+```{r filter}
+older_smokers <- insurance %>%
+  filter(smoker == "yes" & age > 50)
+
+nrow(older_smokers)      # how many people meet the condition
+head(older_smokers, 10)  # first 10 of them
+```
+
+# Dependent and independent variables, reshaping and joining
+
+* **Dependent variable (what we want to explain):** `charges`
+* **Independent variables (the explanations):** `age`, `sex`, `bmi`,
+  `children`, `smoker`, `region`
+
+First I give every row an ID, then split the data into two separate data frames,
+one for the dependent variable and one for the independent variables.
+
+```{r split}
+insurance <- insurance %>% mutate(id = row_number())
+
+dependent_df   <- insurance %>% select(id, charges)
+independent_df <- insurance %>% select(id, age, sex, bmi, children, smoker, region)
+
+head(dependent_df, 5)
+head(independent_df, 5)
+```
+
+**Reshaping.** `pivot_longer()` turns the numeric independent variables from
+wide format (one column per variable) into long format (one row per
+person-variable pair). `pivot_wider()` turns it back.
+
+```{r reshape}
+long_df <- independent_df %>%
+  select(id, age, bmi, children) %>%
+  pivot_longer(cols = c(age, bmi, children),
+               names_to = "variable", values_to = "value")
+head(long_df, 9)
+
+wide_df <- long_df %>%
+  pivot_wider(names_from = variable, values_from = value)
+head(wide_df, 5)
+```
+
+**Joining.** `inner_join()` matches the two data frames on `id` and creates a
+new data frame that holds the dependent and the independent variables side
+by side.
+
+```{r join}
+model_df <- inner_join(independent_df, dependent_df, by = "id")
+head(model_df, 10)
+dim(model_df)
+```
+
+# Removing missing values
+
+```{r missing}
+# Count the missing values in each column
+colSums(is.na(insurance))
+
+# na.omit() drops every row that has at least one missing value
+rows_before <- nrow(insurance)
+insurance   <- na.omit(insurance)
+rows_after  <- nrow(insurance)
+cat("Rows before:", rows_before, "| Rows after:", rows_after,
+    "| Removed:", rows_before - rows_after, "\n")
+```
+
+The dataset has no missing values, so no rows were dropped. The step is still
+part of the cleaning process so the code would also work on a future version of
+the data that does contain gaps.
+
+# Identifying and removing duplicated data
+
+```{r duplicates}
+# The id column is unique by design, so it is left out when checking duplicates
+data_cols <- setdiff(names(insurance), "id")
+
+# Show the duplicated row(s)
+insurance[duplicated(insurance[, data_cols]), ]
+cat("Number of duplicated rows:", sum(duplicated(insurance[, data_cols])), "\n")
+
+# Keep only the first copy of every row
+insurance <- insurance[!duplicated(insurance[, data_cols]), ]
+nrow(insurance)
+```
+
+One exact duplicate was found (a 19-year-old male non-smoker from the northwest)
+and removed, leaving `r nrow(insurance)` rows.
+
+# Reordering rows in descending order
+
+Rows are sorted by **charges (highest first)** and then by **age (oldest first)**.
+
+```{r arrange}
+sorted_df <- insurance %>%
+  arrange(desc(charges), desc(age))
+head(sorted_df, 10)
+```
+
+# Renaming columns
+
+```{r rename}
+insurance <- insurance %>%
+  rename(Age             = age,
+         Gender          = sex,
+         BMI             = bmi,
+         Num_Children    = children,
+         Smoker          = smoker,
+         Region          = region,
+         Insurance_Cost  = charges)
+names(insurance)
+```
+
+# Adding new variables with a mathematical function
+
+```{r mutate}
+insurance <- insurance %>%
+  mutate(Monthly_Cost  = round(Insurance_Cost / 12, 2),   # yearly cost / 12
+         Cost_x2       = Insurance_Cost * 2,             # example from the brief
+         Log_Cost      = round(log(Insurance_Cost), 3))   # natural log
+head(insurance %>% select(Insurance_Cost, Monthly_Cost, Cost_x2, Log_Cost), 8)
+```
+
+# Training set with a random number generator
+
+`set.seed()` fixes the random number generator so the same "random" rows are
+picked every time the file is knitted. 70% of the rows go into the training set
+and the remaining 30% into a test set.
+
+```{r train}
+set.seed(123)
+train_index <- sample(1:nrow(insurance), size = round(0.7 * nrow(insurance)))
+
+training_set <- insurance[train_index, ]
+test_set     <- insurance[-train_index, ]
+
+cat("Training rows:", nrow(training_set), "| Test rows:", nrow(test_set), "\n")
+head(training_set, 5)
+```
+
+# Summary statistics
+
+```{r summary}
+summary(insurance)
+```
+
+# Mean, median, mode and range
+
+These are calculated for `Insurance_Cost` (and for `Age`, to show the mode on
+a variable where values repeat). R has no built-in function for the
+statistical mode, so I wrote one.
+
+```{r stats}
+# Mode = the value that appears most often
+get_mode <- function(x) {
+  unique_values <- unique(x)
+  unique_values[which.max(tabulate(match(x, unique_values)))]
+}
+
+cost <- insurance$Insurance_Cost
+
+cat("Mean of cost:   ", round(mean(cost), 2), "\n")
+cat("Median of cost: ", round(median(cost), 2), "\n")
+cat("Mode of cost:   ", round(get_mode(cost), 2), "\n")
+cat("Range of cost:  ", round(range(cost), 2),
+    " (difference =", round(diff(range(cost)), 2), ")\n\n")
+
+cat("Mean of age:  ", round(mean(insurance$Age), 2), "\n")
+cat("Median of age:", median(insurance$Age), "\n")
+cat("Mode of age:  ", get_mode(insurance$Age), "\n")
+cat("Range of age: ", range(insurance$Age), "\n")
+```
+
+The mean cost is well above the median, which means the distribution is
+**right-skewed**: most people pay moderate amounts, while a smaller group
+(mainly smokers) pays very high amounts. Because almost every cost value is
+unique, the mode of cost is not very meaningful; the mode of age (18) is more
+informative.
+
+# Scatter plot
+
+```{r scatter}
+ggplot(insurance, aes(x = Age, y = Insurance_Cost, colour = Smoker)) +
+  geom_point(alpha = 0.6) +
+  scale_colour_manual(values = c("no" = "#2C7FB8", "yes" = "#D95F0E")) +
+  labs(title = "Insurance cost rises with age, and smokers pay far more",
+       x = "Age (years)", y = "Insurance cost (USD)", colour = "Smoker") +
+  theme_minimal()
+```
+
+The cost increases steadily with age. The points form three bands: non-smokers
+at the bottom, smokers at the top, and a middle band of mixed cases.
+
+# Bar plot
+
+```{r bar}
+avg_cost <- insurance %>%
+  group_by(Region, Smoker) %>%
+  summarise(Average_Cost = mean(Insurance_Cost), .groups = "drop")
+avg_cost
+
+ggplot(avg_cost, aes(x = Region, y = Average_Cost, fill = Smoker)) +
+  geom_col(position = "dodge") +
+  scale_fill_manual(values = c("no" = "#2C7FB8", "yes" = "#D95F0E")) +
+  labs(title = "Average insurance cost by region and smoking status",
+       x = "Region", y = "Average insurance cost (USD)", fill = "Smoker") +
+  theme_minimal()
+```
+
+In every region, smokers pay roughly three to four times as much as
+non-smokers. The southeast has the highest average cost for smokers.
+
+# Pearson correlation
+
+```{r correlation}
+# Correlation coefficient between Age and Insurance_Cost
+cor(insurance$Age, insurance$Insurance_Cost, method = "pearson")
+
+# Full test with p-value and 95% confidence interval
+cor.test(insurance$Age, insurance$Insurance_Cost, method = "pearson")
+
+# A second pair for comparison: BMI and Insurance_Cost
+cor(insurance$BMI, insurance$Insurance_Cost, method = "pearson")
+```
+
+The Pearson correlation between age and insurance cost is about **0.30**, a
+weak-to-moderate positive relationship: older people tend to pay more. The
+p-value is far below 0.05, so the relationship is statistically significant.
+BMI shows a weaker positive correlation (about 0.20).
+
+# Conclusion
+
+* Smoking is the strongest driver of insurance cost in this dataset.
+* Cost rises with age (r = 0.30) and, more weakly, with BMI (r = 0.20).
+* The data was clean: no missing values and one duplicate row, which was removed.
+* The 70/30 training and test split prepares the data for a future regression
+  model that predicts `Insurance_Cost` from the independent variables.
